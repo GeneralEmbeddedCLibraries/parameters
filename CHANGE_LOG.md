@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project/module adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
+## Unreleased
+
+### Fixed
+ - `par_nvm_load_all()`: the loop that adds persistent parameters missing from NVM read the configuration of the last loaded parameter (`par_num`) instead of the looped one (`i`). A persistent parameter added to the table after the NVM region was written was not added to the LUT, its save wrote to the header address, and the next start-up rewrote all parameters with their defaults.
+
+---
 ## V3.0.1 - 29.01.2026
 
 ### Fixed

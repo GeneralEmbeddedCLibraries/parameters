@@ -567,7 +567,7 @@
         {
             for ( i = 0; i < ePAR_NUM_OF; i++ )
             {
-                const par_cfg_t * const par_cfg = par_get_config(par_num);
+                const par_cfg_t * const par_cfg = par_get_config(i);
 
                 if ( true == par_cfg->persistant )
                 {
