@@ -171,9 +171,6 @@ static bool         par_is_text_valid               (const char * const p_str, c
 static void         par_raise_on_change_callback    (const par_num_t par_num, const par_type_t new_val, const par_type_t old_val);
 static bool         par_validate_value              (const par_num_t par_num, const par_type_t val);
 
-#if ( 1 == PAR_CFG_NVM_EN )
-    static bool         par_is_value_changed            (const par_num_t par_num, const void * p_val);
-#endif 
 
 ////////////////////////////////////////////////////////////////////////////////
 // Functions
@@ -499,66 +496,6 @@ static bool par_validate_value(const par_num_t par_num, const par_type_t val)
     // Return true if validation function is not registered for given parameter
     return true;
 }
-
-#if ( 1 == PAR_CFG_NVM_EN )
-    ////////////////////////////////////////////////////////////////////////////////
-    /**
-    *        Is parameter value changed
-    *
-    * @param[in]    par_num - Parameter number
-    * @param[in]    p_val   - Parameter value
-    * @return       True if parameter value is different from current
-    */
-    ////////////////////////////////////////////////////////////////////////////////
-    static bool par_is_value_changed(const par_num_t par_num, const void * p_val)
-    {
-        bool value_changed = false;
-
-        switch ( par_get_type(par_num))
-        {
-            case ePAR_TYPE_U8:
-                value_changed = (par_get_u8(par_num) != *(uint8_t*)p_val);
-                break;
-
-            case ePAR_TYPE_I8:
-                value_changed = (par_get_i8(par_num) != *(int8_t*)p_val);
-                break;
-
-            case ePAR_TYPE_U16:
-                value_changed = (par_get_u16(par_num) != *(uint16_t*)p_val);
-                break;
-
-            case ePAR_TYPE_I16:
-                value_changed = (par_get_i16(par_num) != *(int16_t*)p_val);
-                break;
-
-            case ePAR_TYPE_U32:
-                value_changed = (par_get_u32(par_num) != *(uint32_t*)p_val);
-                break;
-
-            case ePAR_TYPE_I32:
-                value_changed = (par_get_i32(par_num) != *(int32_t*)p_val);
-                break;
-
-            case ePAR_TYPE_F32:
-                value_changed = (par_get_f32(par_num) != *(float32_t*)p_val);
-                break;
-
-            // NOTE: Generic par_set() refuses string and byte array, nothing to save
-            case ePAR_TYPE_STR:
-            case ePAR_TYPE_BARRAY:
-                value_changed = false;
-                break;
-
-            case ePAR_TYPE_NUM_OF:
-            default:
-                PAR_ASSERT( 0 );
-                break;
-        }
-
-        return value_changed;
-    }
-#endif // #if ( 1 == PAR_CFG_NVM_EN )
 
 ////////////////////////////////////////////////////////////////////////////////
 /**
@@ -2267,14 +2204,24 @@ par_status_t par_get_id_by_num(const par_num_t par_num, uint16_t * const p_id)
     ////////////////////////////////////////////////////////////////////////////////
     par_status_t par_set_n_save(const par_num_t par_num, const void * p_val)
     {
-        // Check if parameter value is about to change
-        const bool value_change = par_is_value_changed( par_num, p_val );
+        // NOTE: Initialized as a whole (u32) first, so the compare below sees
+        //       defined bytes for the 8- and 16-bit types as well
+        par_type_t old_val = { .u32 = 0U };
+        par_type_t new_val = { .u32 = 0U };
+
+        // Value before the set
+        (void) par_get( par_num, &old_val );
 
         // Set parameter
         par_status_t status = par_set(par_num, p_val);
 
-        // Parameter set OK and value has been changed -> makes sense to store to NVM
-        if (( ePAR_OK == status ) && value_change )
+        // Value after the set (may be limited to [min, max])
+        (void) par_get( par_num, &new_val );
+
+        // Set without error (OK or limited) and the stored value changed -> store to NVM
+        // NOTE: A limited value is stored as well, otherwise the NVM keeps the old one
+        if  (   ( 0U == ( status & ePAR_STATUS_ERROR_MASK ))
+            &&  ( new_val.u32 != old_val.u32 ))
         {
             status |= par_save(par_num);
         }
