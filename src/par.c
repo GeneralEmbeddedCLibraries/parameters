@@ -578,6 +578,10 @@ par_status_t par_deinit(void)
         status = par_nvm_deinit();
     #endif
 
+    // Callbacks and validations are registered again after the next par_init()
+    gp_par_cb           = NULL;
+    gp_par_validations  = NULL;
+
     // Module de-initialized
     gb_is_init = false;
 
@@ -2335,13 +2339,16 @@ par_status_t par_get_id_by_num(const par_num_t par_num, uint16_t * const p_id)
 /**
 *        Register parameter on change callback
 *
+* @note     A callback object can be registered once: a second registration
+*           is refused (ePAR_ERROR). par_deinit() clears the list.
+*
 * @param[cb]    cb      - Callback
 * @return       status  - Status of operation
 */
 ////////////////////////////////////////////////////////////////////////////////
 par_status_t par_register_on_change_cb(const par_on_change_cb_t * const cb)
 {
-    static par_on_change_cb_t * prev_cb = NULL;
+    par_status_t status = ePAR_OK;
 
     PAR_ASSERT( NULL != cb );
     PAR_ASSERT( NULL != cb->callback );
@@ -2351,32 +2358,58 @@ par_status_t par_register_on_change_cb(const par_on_change_cb_t * const cb)
     // Get mutex
     if ( ePAR_OK == par_if_aquire_mutex())
     {
-        // First registration -> store the start of the callback linked list
-        if ( NULL == gp_par_cb )
+        par_on_change_cb_t * p_last         = gp_par_cb;
+        bool                 is_registered  = ( cb == gp_par_cb );
+
+        // Find the end of the list and check that the callback is not in it yet
+        // NOTE: Registered twice, the callback would point to itself and every set of
+        //       its parameter would loop forever
+        while (( NULL != p_last ) && ( NULL != (*p_last->next)) && ( false == is_registered ))
         {
-            gp_par_cb = (par_on_change_cb_t*) cb;
+            p_last          = (*p_last->next);
+            is_registered   = ( cb == p_last );
+        }
+
+        // Already registered -> refused, the list stays as it is
+        if ( true == is_registered )
+        {
+            status = ePAR_ERROR;
+            PAR_DBG_PRINT( "PAR: On change callback of parameter %d already registered!", cb->par_num );
+            PAR_ASSERT( 0 );
         }
         else
         {
-            (*prev_cb->next) = (par_on_change_cb_t*) cb;
-        }
+            // New end of the list
+            // NOTE: Cleared, it may still point to a callback of a list before par_deinit()
+            (*cb->next) = NULL;
 
-        // Store previous callback
-        prev_cb = (par_on_change_cb_t*) cb;
+            // First registration -> store the start of the callback linked list
+            if ( NULL == p_last )
+            {
+                gp_par_cb = (par_on_change_cb_t*) cb;
+            }
+            else
+            {
+                (*p_last->next) = (par_on_change_cb_t*) cb;
+            }
+        }
 
         (void) par_if_release_mutex();
     }
     else
     {
-        return ePAR_ERROR_MUTEX;
+        status = ePAR_ERROR_MUTEX;
     }
 
-    return ePAR_OK;
+    return status;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
 /**
 *        Register parameter value validation function
+*
+* @note     A validation object can be registered once: a second registration
+*           is refused (ePAR_ERROR). par_deinit() clears the list.
 *
 * @param[cb]    validation  - Validation
 * @return       status      - Status of operation
@@ -2384,7 +2417,7 @@ par_status_t par_register_on_change_cb(const par_on_change_cb_t * const cb)
 ////////////////////////////////////////////////////////////////////////////////
 par_status_t par_register_validation(const par_validation_t * const validation)
 {
-    static par_validation_t * prev_validation = NULL;
+    par_status_t status = ePAR_OK;
 
     PAR_ASSERT( NULL != validation );
     PAR_ASSERT( NULL != validation->valid_func );
@@ -2394,27 +2427,50 @@ par_status_t par_register_validation(const par_validation_t * const validation)
     // Get mutex
     if ( ePAR_OK == par_if_aquire_mutex())
     {
-        // First registration -> store the start of the callback linked list
-        if ( NULL == gp_par_validations )
+        par_validation_t *  p_last          = gp_par_validations;
+        bool                is_registered   = ( validation == gp_par_validations );
+
+        // Find the end of the list and check that the validation is not in it yet
+        // NOTE: Registered twice, the validation would point to itself and every set of
+        //       its parameter would loop forever
+        while (( NULL != p_last ) && ( NULL != (*p_last->next)) && ( false == is_registered ))
         {
-            gp_par_validations = (par_validation_t*) validation;
+            p_last          = (*p_last->next);
+            is_registered   = ( validation == p_last );
+        }
+
+        // Already registered -> refused, the list stays as it is
+        if ( true == is_registered )
+        {
+            status = ePAR_ERROR;
+            PAR_DBG_PRINT( "PAR: Validation of parameter %d already registered!", validation->par_num );
+            PAR_ASSERT( 0 );
         }
         else
         {
-            (*prev_validation->next) = (par_validation_t*) validation;
-        }
+            // New end of the list
+            // NOTE: Cleared, it may still point to a validation of a list before par_deinit()
+            (*validation->next) = NULL;
 
-        // Store previous callback
-        prev_validation = (par_validation_t*) validation;
+            // First registration -> store the start of the validation linked list
+            if ( NULL == p_last )
+            {
+                gp_par_validations = (par_validation_t*) validation;
+            }
+            else
+            {
+                (*p_last->next) = (par_validation_t*) validation;
+            }
+        }
 
         (void) par_if_release_mutex();
     }
     else
     {
-        return ePAR_ERROR_MUTEX;
+        status = ePAR_ERROR_MUTEX;
     }
 
-    return ePAR_OK;
+    return status;
 }
 
 #if ( PAR_CFG_DEBUG_EN )
