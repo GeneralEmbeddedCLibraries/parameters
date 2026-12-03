@@ -21,6 +21,7 @@ and this project/module adheres to [Semantic Versioning](https://semver.org/spec
  - Generic *par_set*, *par_get* and *par_get_default* return *ePAR_ERROR_TYPE* for string and byte array parameters
 
 ### Fixed
+ - An NVM read error at start-up (header or an object) left the NVM LUT empty or partial. A later save of a parameter missing from the LUT got address 0 and wrote its object over the header, so the next start reset every parameter. Now a read is repeated up to 3 times, a read error that stays sets all parameters to default and rewrites the region (new LUT), and the LUT lookup counts only valid entries: a parameter that is not in the LUT is not written (*ePAR_ERROR_NVM*). An unused entry (ID 0, address 0) matched the parameter with ID 0.
  - *par_set_n_save()* stored the value only on *ePAR_OK*: a value limited to [min, max] (*ePAR_WAR_LIMITED*) changed in RAM but not in the NVM. It now stores when the set has no error and the stored value changed (compared before and after the set, not with the requested value).
  - A new persistent parameter appended to an NVM region without stored objects was written at address 8 (inside the header)
  - `par_nvm_load_all()`: the loop that adds persistent parameters missing from NVM read the configuration of the last loaded parameter (`par_num`) instead of the looped one (`i`). A persistent parameter added to the table after the NVM region was written was not added to the LUT, its save wrote to the header address, and the next start-up rewrote all parameters with their defaults.

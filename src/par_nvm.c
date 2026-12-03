@@ -152,6 +152,14 @@
     #define PAR_NVM_OBJ_DATA_SIZE_BUF_MAX           ( PAR_CFG_STRING_BARRAY_MAX_SIZE + 1U )
 
     /**
+     *     Attempts of an NVM read while loading the parameters
+     *
+     *     @note    A short disturbance on the bus (I2C) must not cost the
+     *              stored values: a failed read is repeated.
+     */
+    #define PAR_NVM_READ_ATTEMPTS                   ( 3U )
+
+    /**
      *     Data size of a string or byte array object must fit the 1-byte
      *     size field of the object header
      */
@@ -216,6 +224,8 @@
     static par_status_t par_nvm_write_header     (const uint16_t num_of_par);
     static par_status_t par_nvm_validate_header  (uint16_t * const p_num_of_par);
 
+    static nvm_status_t par_nvm_read    (const uint32_t addr, const uint32_t size, uint8_t * const p_data);
+
     static uint16_t par_nvm_calc_crc    (const uint8_t * const p_data, const uint8_t size);
     static uint8_t  par_nvm_calc_obj_crc(const par_nvm_obj_head_t * const p_head, const uint8_t * const p_data);
     static uint16_t par_nvm_get_per_par (void);
@@ -228,7 +238,7 @@
     static par_status_t par_nvm_write_str_barray_obj(const par_num_t par_num);
 
     static void     par_nvm_build_new_nvm_lut(void);
-    static uint32_t par_nvm_get_nvm_lut_addr (const uint16_t id);
+    static bool     par_nvm_get_nvm_lut_addr (const uint16_t id, uint32_t * const p_addr);
     static bool     par_nvm_is_in_nvm_lut    (const uint16_t id );
 
     #if ( 1 == PAR_CFG_TABLE_ID_CHECK_EN )
@@ -351,6 +361,32 @@
 
     ////////////////////////////////////////////////////////////////////////////////
     /**
+    *        Read from the parameter NVM region, repeated on an error
+    *
+    * @note     Up to PAR_NVM_READ_ATTEMPTS reads: a short disturbance on the
+    *           bus must not be taken for a broken NVM.
+    *
+    * @param[in]    addr    - Address in the parameter region
+    * @param[in]    size    - Number of bytes
+    * @param[out]   p_data  - Read data
+    * @return       status  - Status of the last read
+    */
+    ////////////////////////////////////////////////////////////////////////////////
+    static nvm_status_t par_nvm_read(const uint32_t addr, const uint32_t size, uint8_t * const p_data)
+    {
+        nvm_status_t nvm_status = nvm_read( PAR_CFG_NVM_REGION, addr, size, p_data );
+
+        for ( uint8_t attempt = 1U; ( attempt < PAR_NVM_READ_ATTEMPTS ) && ( eNVM_OK != nvm_status ); attempt++ )
+        {
+            PAR_DBG_PRINT( "PAR_NVM: NVM read error at 0x%04X, attempt %d!", addr, attempt );
+            nvm_status = nvm_read( PAR_CFG_NVM_REGION, addr, size, p_data );
+        }
+
+        return nvm_status;
+    }
+
+    ////////////////////////////////////////////////////////////////////////////////
+    /**
     *        Read parameter NVM header
     *
     * @param[in]    p_head_obj    - Pointer to parameter NVM header
@@ -363,7 +399,7 @@
 
         PAR_ASSERT( NULL != p_head_obj );
 
-        if ( eNVM_OK != nvm_read( PAR_CFG_NVM_REGION, PAR_NVM_HEAD_ADDR, sizeof( par_nvm_head_obj_t ), (uint8_t*) p_head_obj ))
+        if ( eNVM_OK != par_nvm_read( PAR_NVM_HEAD_ADDR, sizeof( par_nvm_head_obj_t ), (uint8_t*) p_head_obj ))
         {
             status = ePAR_ERROR_NVM;
             PAR_DBG_PRINT( "PAR_NVM: NVM error during header read!" );
@@ -695,13 +731,22 @@
         obj_head.crc = par_nvm_calc_obj_crc( &obj_head, p_data );
 
         // Get address from NVM lut
-        par_addr = par_nvm_get_nvm_lut_addr( obj_head.id );
-
-        // Write header and data to NVM
-        if (    ( eNVM_OK != nvm_write( PAR_CFG_NVM_REGION, par_addr, PAR_NVM_OBJ_HEAD_SIZE, (const uint8_t*) &obj_head ))
-            ||  ( eNVM_OK != nvm_write( PAR_CFG_NVM_REGION, par_addr + PAR_NVM_OBJ_HEAD_SIZE, obj_head.size, p_data )))
+        // NOTE: Not in the LUT -> nothing is written (no address to write to)
+        if ( false == par_nvm_get_nvm_lut_addr( obj_head.id, &par_addr ))
         {
             status = ePAR_ERROR_NVM;
+            PAR_DBG_PRINT( "PAR_NVM: Parameter ID %d not in the NVM LUT, not written!", obj_head.id );
+        }
+
+        // Write header and data to NVM
+        else if (   ( eNVM_OK != nvm_write( PAR_CFG_NVM_REGION, par_addr, PAR_NVM_OBJ_HEAD_SIZE, (const uint8_t*) &obj_head ))
+                ||  ( eNVM_OK != nvm_write( PAR_CFG_NVM_REGION, par_addr + PAR_NVM_OBJ_HEAD_SIZE, obj_head.size, p_data )))
+        {
+            status = ePAR_ERROR_NVM;
+        }
+        else
+        {
+            // No actions...
         }
 
         return status;
@@ -753,7 +798,7 @@
         for ( i = 0; i < num_of_par; i++ )
         {
             // Load parameter NVM object header
-            if ( eNVM_OK != nvm_read( PAR_CFG_NVM_REGION, obj_addr, PAR_NVM_OBJ_HEAD_SIZE, (uint8_t*) &obj_head ))
+            if ( eNVM_OK != par_nvm_read( obj_addr, PAR_NVM_OBJ_HEAD_SIZE, (uint8_t*) &obj_head ))
             {
                 status = ePAR_ERROR_NVM;
                 break;
@@ -770,7 +815,7 @@
             }
 
             // Load parameter NVM object data
-            if ( eNVM_OK != nvm_read( PAR_CFG_NVM_REGION, obj_addr + PAR_NVM_OBJ_HEAD_SIZE, obj_head.size, obj_data ))
+            if ( eNVM_OK != par_nvm_read( obj_addr + PAR_NVM_OBJ_HEAD_SIZE, obj_head.size, obj_data ))
             {
                 status = ePAR_ERROR_NVM;
                 break;
@@ -935,6 +980,10 @@
         uint16_t per_par_nb = 0U;
         uint32_t obj_addr   = PAR_NVM_FIRST_DATA_OBJ_ADDR;
 
+        // Start from an empty LUT
+        // NOTE: Entries of an earlier (partial) load must not stay valid
+        memset( g_par_nvm_data_obj_addr, 0, sizeof( g_par_nvm_data_obj_addr ));
+
         // Loop thru all parameters
         for ( par_num_t par_num = 0; par_num < ePAR_NUM_OF; par_num++ )
         {
@@ -948,7 +997,8 @@
                 obj_addr += ( PAR_NVM_OBJ_HEAD_SIZE + par_nvm_get_data_size( par_num ));
 
                 // Store parameter ID
-                g_par_nvm_data_obj_addr[per_par_nb].id = par_cfg->id;
+                g_par_nvm_data_obj_addr[per_par_nb].id    = par_cfg->id;
+                g_par_nvm_data_obj_addr[per_par_nb].valid = true;
 
                 // Next persistent parameter
                 per_par_nb++;
@@ -963,24 +1013,31 @@
     /**
     *        Get parameter NVM object start address based on its ID
     *
-    * @note     In case ID is not found there is a problem with building the
-    *           NVM lut!!!
+    * @note     Only valid entries count: an unused entry is ID 0 at address
+    *           0, and address 0 is the header. A parameter that is not in the
+    *           LUT (e.g. after a failed load) is not found, so its object is
+    *           never written over the header.
     *
     * @param[in]    id       - Parameter ID
-    * @return       obj_addr - NVM address of object with ID
+    * @param[out]   p_addr   - NVM address of object with ID
+    * @return       is_found - True if the parameter is in the NVM LUT
     */
     ////////////////////////////////////////////////////////////////////////////////
-    static uint32_t par_nvm_get_nvm_lut_addr(const uint16_t id)
+    static bool par_nvm_get_nvm_lut_addr(const uint16_t id, uint32_t * const p_addr)
     {
-        for ( par_num_t par_num = 0; par_num < ePAR_NUM_OF; par_num++ )
+        bool is_found = false;
+
+        for ( par_num_t par_num = 0; ( par_num < ePAR_NUM_OF ) && ( false == is_found ); par_num++ )
         {
-            if ( id == g_par_nvm_data_obj_addr[par_num].id )
+            if  (   ( true == g_par_nvm_data_obj_addr[par_num].valid )
+                &&  ( id == g_par_nvm_data_obj_addr[par_num].id ))
             {
-                return g_par_nvm_data_obj_addr[par_num].addr;
+                *p_addr  = g_par_nvm_data_obj_addr[par_num].addr;
+                is_found = true;
             }
         }
 
-        return 0;
+        return is_found;
     }
 
     ////////////////////////////////////////////////////////////////////////////////
@@ -1135,9 +1192,15 @@
                          *
                          *          System might behave unexpectedly if having some
                          *          default and some modified parameter values!
+                         *
+                         * @note    The NVM LUT holds only the objects read before the
+                         *          error, so the region is rewritten (defaults, new LUT):
+                         *          afterwards every parameter has its place again. A
+                         *          region that cannot be written stays an NVM error.
                          */
                         par_set_all_to_default();
-                        status |= ePAR_WAR_SET_TO_DEF;
+                        status = par_nvm_reset_all();
+                        status |= ( ePAR_WAR_SET_TO_DEF | ePAR_WAR_NVM_REWRITTEN );
                     }
                     else
                     {
@@ -1154,10 +1217,13 @@
                     status |= ( ePAR_WAR_SET_TO_DEF | ePAR_WAR_NVM_REWRITTEN );
                 }
 
-                // NVM Error
+                // NVM error reading the header (also after the repeated reads)
+                // NOTE: Without a LUT no parameter could be saved, rewrite the region with the defaults
                 else
                 {
-                    // No actions...
+                    par_set_all_to_default();
+                    status = par_nvm_reset_all();
+                    status |= ( ePAR_WAR_SET_TO_DEF | ePAR_WAR_NVM_REWRITTEN );
                 }
             }
 
