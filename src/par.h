@@ -190,6 +190,10 @@ typedef struct
 
 /**
  *  Device Parameters on change callback
+ *
+ * @note    String and byte array parameters: new_val and old_val point to
+ *          the values (.str, .barray as len|data). The pointers are valid
+ *          only during the callback.
  */
 typedef void (*pf_par_on_change_cb_t)(const par_num_t par_num, const par_type_t new_val, const par_type_t old_val);
 
@@ -210,6 +214,10 @@ typedef struct par_on_change_cb
 
 /**
  *  Device Parameters validation
+ *
+ * @note    String and byte array parameters: val points to the new value
+ *          (.str, .barray as len|data) before it is stored. The pointer
+ *          is valid only during the validation call.
  */
 typedef bool (*pf_par_validation_t)(const par_num_t par_num, const par_type_t val);
 
@@ -310,6 +318,15 @@ bool         par_is_changed     (const par_num_t par_num);
     float32_t: dest = par_get_f32(par_num),     	\
     default:   dest = par_get_f32(par_num)     	    \
 )
+
+// String and byte array value API (module must be first initialized before using those func)
+// NOTE: Generic par_set()/par_get()/par_get_default() refuse these types with ePAR_ERROR_TYPE
+par_status_t    par_set_string      (const par_num_t par_num, const char * const p_str);
+par_status_t    par_set_barray      (const par_num_t par_num, const uint8_t * const p_val, const size_t size);
+const char *    par_get_string      (const par_num_t par_num);
+const uint8_t * par_get_barray      (const par_num_t par_num, size_t * const p_size);
+par_status_t    par_get_string_copy (const par_num_t par_num, char * const p_buf, const size_t size);
+par_status_t    par_get_barray_copy (const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size);
 
 // Parameter configurations API (usage without module init pre-step)
 const par_cfg_t *   par_get_config      (const par_num_t par_num);

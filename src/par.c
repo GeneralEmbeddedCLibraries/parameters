@@ -94,6 +94,15 @@ static _Atomic float32_t *  gpf32_par_value = NULL;
 static uint8_t *            gpu8_par_buf = NULL;
 
 /**
+ *  Scratch buffer of a string or byte array set
+ *
+ *  @note   Used under the parameter mutex only. Holds the new byte array
+ *          (len|data) for the validation, then the old value for the on
+ *          change callback.
+ */
+static uint8_t              gu8_par_scratch[ PAR_CFG_STRING_BARRAY_MAX_SIZE + 1U ] = { 0 };
+
+/**
  *  Address offset by parameter enumeration
  *
  *  @note   Index into the value array of the parameter type. For string
@@ -535,6 +544,12 @@ static bool par_validate_value(const par_num_t par_num, const par_type_t val)
                 value_changed = (par_get_f32(par_num) != *(float32_t*)p_val);
                 break;
 
+            // NOTE: Generic par_set() refuses string and byte array, nothing to save
+            case ePAR_TYPE_STR:
+            case ePAR_TYPE_BARRAY:
+                value_changed = false;
+                break;
+
             case ePAR_TYPE_NUM_OF:
             default:
                 PAR_ASSERT( 0 );
@@ -695,6 +710,12 @@ par_status_t par_set(const par_num_t par_num, const void * p_val)
 
         case ePAR_TYPE_F32:
             status = par_set_f32( par_num, *(float32_t*) p_val );
+            break;
+
+        // Variable size value: use par_set_string() / par_set_barray()
+        case ePAR_TYPE_STR:
+        case ePAR_TYPE_BARRAY:
+            status = ePAR_ERROR_TYPE;
             break;
 
         case ePAR_TYPE_NUM_OF:
@@ -1325,7 +1346,26 @@ par_status_t par_set_f32_fast(const par_num_t par_num, const float32_t val)
 ////////////////////////////////////////////////////////////////////////////////
 par_status_t par_set_to_default(const par_num_t par_num)
 {
-    return par_set(par_num, &(par_get_config(par_num)->def));
+    par_status_t status = ePAR_OK;
+    const par_cfg_t * const par_cfg = par_get_config(par_num);
+
+    switch ( par_get_type(par_num))
+    {
+        case ePAR_TYPE_STR:
+            status = par_set_string( par_num, par_cfg->def.str );
+            break;
+
+        // Default is len|data
+        case ePAR_TYPE_BARRAY:
+            status = par_set_barray( par_num, &( par_cfg->def.barray[1] ), par_cfg->def.barray[0] );
+            break;
+
+        default:
+            status = par_set( par_num, &( par_cfg->def ));
+            break;
+    }
+
+    return status;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1399,6 +1439,11 @@ par_status_t par_get(const par_num_t par_num, void * const p_val)
         case ePAR_TYPE_F32:
             *(float32_t*) p_val = par_get_f32(par_num);
             break;
+
+        // Variable size value: use par_get_string() / par_get_barray() or their copy variants
+        case ePAR_TYPE_STR:
+        case ePAR_TYPE_BARRAY:
+            return ePAR_ERROR_TYPE;
 
         case ePAR_TYPE_NUM_OF:
         default:
@@ -1627,6 +1672,11 @@ par_status_t par_get_default(const par_num_t par_num, void * const p_val)
             *(float32_t*) p_val = (float32_t) par_get_config(par_num)->def.f32;
             break;
 
+        // Variable size value: default is par_get_config()->def.str / .def.barray
+        case ePAR_TYPE_STR:
+        case ePAR_TYPE_BARRAY:
+            return ePAR_ERROR_TYPE;
+
         case ePAR_TYPE_NUM_OF:
         default:
             PAR_ASSERT( 0 );
@@ -1669,6 +1719,13 @@ bool par_is_changed(const par_num_t par_num)
         case ePAR_TYPE_F32:
             return (bool) (par_get_f32(par_num) != par_get_config(par_num)->def.f32);
 
+        case ePAR_TYPE_STR:
+            return (bool) ( 0 != strcmp((const char*) PAR_GET_BUF_PRIV( par_num ), par_get_config(par_num)->def.str ));
+
+        // NOTE: Comparing len|data, a different length differs in the first byte
+        case ePAR_TYPE_BARRAY:
+            return (bool) ( 0 != memcmp( PAR_GET_BUF_PRIV( par_num ), par_get_config(par_num)->def.barray, par_get_config(par_num)->def.barray[0] + 1U ));
+
         case ePAR_TYPE_NUM_OF:
         default:
             PAR_ASSERT( 0 );
@@ -1676,6 +1733,361 @@ bool par_is_changed(const par_num_t par_num)
     }
 
     return false;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Set string parameter
+*
+* @note     The text is copied into the parameter. It is refused (old value
+*           stays) when its length is outside [min, max] characters, when it
+*           has a control character (0x01-0x1F, 0x7F) or when the registered
+*           validation refuses it.
+*
+* @note     Takes the parameter mutex: not for interrupts, and not from an
+*           on change callback or validation of a parameter.
+*
+* @param[in]    par_num - Parameter number (enumeration)
+* @param[in]    p_str   - Pointer to '\0' terminated text
+* @return       status  - Status of operation
+*/
+////////////////////////////////////////////////////////////////////////////////
+par_status_t par_set_string(const par_num_t par_num, const char * const p_str)
+{
+    par_status_t status = ePAR_OK;
+
+    // Check initialization
+    PAR_ASSERT( true == par_is_init());
+    if ( true != par_is_init()) return ePAR_ERROR_INIT;
+
+    // Check for invalid type
+    PAR_ASSERT( ePAR_TYPE_STR == par_get_type(par_num));
+    if ( ePAR_TYPE_STR != par_get_type(par_num)) return ePAR_ERROR_TYPE;
+
+    // Check input
+    PAR_ASSERT( NULL != p_str );
+    if ( NULL == p_str ) return ePAR_ERROR;
+
+    const par_range_t range = par_get_range(par_num);
+
+    // NOTE: Limited search, one character over capacity is enough to detect too long text
+    const uint32_t len = strnlen( p_str, range.max.u32 + 1U );
+
+    // Length within [min, max] and no control characters
+    if (    ( len < range.min.u32 )
+        ||  ( len > range.max.u32 )
+        ||  ( false == par_is_text_valid( p_str, len )))
+    {
+        status = ePAR_ERROR_VALUE;
+    }
+
+    // Get mutex
+    else if ( ePAR_OK == par_if_aquire_mutex())
+    {
+        char * const p_live = (char*) PAR_GET_BUF_PRIV( par_num );
+
+        // Validated parameter value
+        if ( false == par_validate_value( par_num, (par_type_t){ .str = p_str }))
+        {
+            status = ePAR_ERROR_VALUE;
+        }
+
+        // Value changed -> keep old value for the callback and store the new one
+        else if ( 0 != strcmp( p_live, p_str ))
+        {
+            memcpy( gu8_par_scratch, p_live, strlen( p_live ) + 1U );
+
+            // NOTE: memmove as the text may come from the live buffer itself
+            memmove( p_live, p_str, len + 1U );
+
+            // Raise on change callback
+            par_raise_on_change_callback( par_num, (par_type_t){ .str = p_live }, (par_type_t){ .str = (const char*) gu8_par_scratch });
+        }
+
+        // Same value
+        else
+        {
+            // No actions...
+        }
+
+        (void) par_if_release_mutex();
+    }
+    else
+    {
+        status = ePAR_ERROR_MUTEX;
+    }
+
+    return status;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Set byte array parameter
+*
+* @note     The data is copied into the parameter. It is refused (old value
+*           stays) when its size is outside [min, max] bytes or when the
+*           registered validation refuses it.
+*
+* @note     Takes the parameter mutex: not for interrupts, and not from an
+*           on change callback or validation of a parameter.
+*
+* @param[in]    par_num - Parameter number (enumeration)
+* @param[in]    p_val   - Pointer to data, may be NULL when size is 0
+* @param[in]    size    - Number of data bytes
+* @return       status  - Status of operation
+*/
+////////////////////////////////////////////////////////////////////////////////
+par_status_t par_set_barray(const par_num_t par_num, const uint8_t * const p_val, const size_t size)
+{
+    par_status_t status = ePAR_OK;
+
+    // Check initialization
+    PAR_ASSERT( true == par_is_init());
+    if ( true != par_is_init()) return ePAR_ERROR_INIT;
+
+    // Check for invalid type
+    PAR_ASSERT( ePAR_TYPE_BARRAY == par_get_type(par_num));
+    if ( ePAR_TYPE_BARRAY != par_get_type(par_num)) return ePAR_ERROR_TYPE;
+
+    // Check input, data needed unless the array is empty
+    PAR_ASSERT(( NULL != p_val ) || ( 0U == size ));
+    if (( NULL == p_val ) && ( size > 0U )) return ePAR_ERROR;
+
+    const par_range_t range = par_get_range(par_num);
+
+    // Size within [min, max]
+    if (( size < range.min.u32 ) || ( size > range.max.u32 ))
+    {
+        status = ePAR_ERROR_VALUE;
+    }
+
+    // Get mutex
+    else if ( ePAR_OK == par_if_aquire_mutex())
+    {
+        uint8_t * const p_live = PAR_GET_BUF_PRIV( par_num );
+
+        // New value as len|data in the scratch buffer for the validation
+        gu8_par_scratch[0] = (uint8_t) size;
+
+        if ( size > 0U )
+        {
+            memcpy( &gu8_par_scratch[1], p_val, size );
+        }
+
+        // Validated parameter value
+        if ( false == par_validate_value( par_num, (par_type_t){ .barray = gu8_par_scratch }))
+        {
+            status = ePAR_ERROR_VALUE;
+        }
+
+        // Value changed (length or data) -> keep old value for the callback and store the new one
+        else if (( p_live[0] != size ) || ( 0 != memcmp( &p_live[1], &gu8_par_scratch[1], size )))
+        {
+            memcpy( gu8_par_scratch, p_live, p_live[0] + 1U );
+
+            // NOTE: memmove as the data may come from the live buffer itself,
+            //       length written after the data for the same reason
+            if ( size > 0U )
+            {
+                memmove( &p_live[1], p_val, size );
+            }
+
+            p_live[0] = (uint8_t) size;
+
+            // Raise on change callback
+            par_raise_on_change_callback( par_num, (par_type_t){ .barray = p_live }, (par_type_t){ .barray = gu8_par_scratch });
+        }
+
+        // Same value
+        else
+        {
+            // No actions...
+        }
+
+        (void) par_if_release_mutex();
+    }
+    else
+    {
+        status = ePAR_ERROR_MUTEX;
+    }
+
+    return status;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Get string parameter value
+*
+* @note     Returns a pointer to the live value, without the mutex. A set
+*           from another task can change the text while it is read: use it
+*           in the task that sets the parameter, otherwise use
+*           par_get_string_copy().
+*
+* @param[in]    par_num - Parameter number (enumeration)
+* @return       Pointer to '\0' terminated text, NULL on error
+*/
+////////////////////////////////////////////////////////////////////////////////
+const char * par_get_string(const par_num_t par_num)
+{
+    // Check initialization
+    PAR_ASSERT( true == par_is_init());
+    if ( true != par_is_init()) return NULL;
+
+    // Check for invalid type
+    PAR_ASSERT( ePAR_TYPE_STR == par_get_type(par_num));
+    if ( ePAR_TYPE_STR != par_get_type(par_num)) return NULL;
+
+    return (const char*) PAR_GET_BUF_PRIV( par_num );
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Get byte array parameter value
+*
+* @note     Returns a pointer to the live data, without the mutex. A set
+*           from another task can change data and size while they are read:
+*           use it in the task that sets the parameter, otherwise use
+*           par_get_barray_copy().
+*
+* @param[in]    par_num - Parameter number (enumeration)
+* @param[out]   p_size  - Number of data bytes, 0 on error
+* @return       Pointer to data, NULL on error
+*/
+////////////////////////////////////////////////////////////////////////////////
+const uint8_t * par_get_barray(const par_num_t par_num, size_t * const p_size)
+{
+    // Check input
+    PAR_ASSERT( NULL != p_size );
+    if ( NULL == p_size ) return NULL;
+
+    *p_size = 0U;
+
+    // Check initialization
+    PAR_ASSERT( true == par_is_init());
+    if ( true != par_is_init()) return NULL;
+
+    // Check for invalid type
+    PAR_ASSERT( ePAR_TYPE_BARRAY == par_get_type(par_num));
+    if ( ePAR_TYPE_BARRAY != par_get_type(par_num)) return NULL;
+
+    // Buffer is len|data
+    const uint8_t * const p_live = PAR_GET_BUF_PRIV( par_num );
+    *p_size = p_live[0];
+
+    return &p_live[1];
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Get copy of string parameter value
+*
+* @note     Copies under the parameter mutex, safe while another task sets
+*           the parameter. Not for interrupts.
+*
+* @param[in]    par_num - Parameter number (enumeration)
+* @param[out]   p_buf   - Buffer for the text and its '\0'
+* @param[in]    size    - Size of buffer in bytes
+* @return       status  - Status of operation, ePAR_ERROR when the buffer is too small
+*/
+////////////////////////////////////////////////////////////////////////////////
+par_status_t par_get_string_copy(const par_num_t par_num, char * const p_buf, const size_t size)
+{
+    par_status_t status = ePAR_OK;
+
+    // Check initialization
+    PAR_ASSERT( true == par_is_init());
+    if ( true != par_is_init()) return ePAR_ERROR_INIT;
+
+    // Check for invalid type
+    PAR_ASSERT( ePAR_TYPE_STR == par_get_type(par_num));
+    if ( ePAR_TYPE_STR != par_get_type(par_num)) return ePAR_ERROR_TYPE;
+
+    // Check input
+    PAR_ASSERT( NULL != p_buf );
+    if ( NULL == p_buf ) return ePAR_ERROR;
+
+    // Get mutex
+    if ( ePAR_OK == par_if_aquire_mutex())
+    {
+        const char * const p_live = (const char*) PAR_GET_BUF_PRIV( par_num );
+        const size_t       len    = strlen( p_live );
+
+        // Buffer must hold the text and its '\0'
+        if ( size > len )
+        {
+            memcpy( p_buf, p_live, len + 1U );
+        }
+        else
+        {
+            status = ePAR_ERROR;
+        }
+
+        (void) par_if_release_mutex();
+    }
+    else
+    {
+        status = ePAR_ERROR_MUTEX;
+    }
+
+    return status;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Get copy of byte array parameter value
+*
+* @note     Copies under the parameter mutex, safe while another task sets
+*           the parameter. Not for interrupts.
+*
+* @param[in]    par_num - Parameter number (enumeration)
+* @param[out]   p_buf   - Buffer for the data
+* @param[in,out] p_size - In: size of buffer, out: number of data bytes copied
+*                         (unchanged on error)
+* @return       status  - Status of operation, ePAR_ERROR when the buffer is too small
+*/
+////////////////////////////////////////////////////////////////////////////////
+par_status_t par_get_barray_copy(const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size)
+{
+    par_status_t status = ePAR_OK;
+
+    // Check initialization
+    PAR_ASSERT( true == par_is_init());
+    if ( true != par_is_init()) return ePAR_ERROR_INIT;
+
+    // Check for invalid type
+    PAR_ASSERT( ePAR_TYPE_BARRAY == par_get_type(par_num));
+    if ( ePAR_TYPE_BARRAY != par_get_type(par_num)) return ePAR_ERROR_TYPE;
+
+    // Check input
+    PAR_ASSERT(( NULL != p_buf ) && ( NULL != p_size ));
+    if (( NULL == p_buf ) || ( NULL == p_size )) return ePAR_ERROR;
+
+    // Get mutex
+    if ( ePAR_OK == par_if_aquire_mutex())
+    {
+        // Buffer is len|data
+        const uint8_t * const p_live = PAR_GET_BUF_PRIV( par_num );
+        const size_t          len    = p_live[0];
+
+        // Buffer must hold the data
+        if ( *p_size >= len )
+        {
+            memcpy( p_buf, &p_live[1], len );
+            *p_size = len;
+        }
+        else
+        {
+            status = ePAR_ERROR;
+        }
+
+        (void) par_if_release_mutex();
+    }
+    else
+    {
+        status = ePAR_ERROR_MUTEX;
+    }
+
+    return status;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
