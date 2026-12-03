@@ -43,18 +43,6 @@
 #define PAR_VER_DEVELOP     ( 1 )
 
 /**
- *  Maximum capacity of a string or byte array parameter
- *
- *  Unit: characters (string, without '\0') or data bytes (byte array)
- *
- * @note    Set it in par_cfg.h. This default is for a par_cfg.h that was
- *          written before string and byte array parameters existed.
- */
-#ifndef PAR_CFG_STRING_BARRAY_MAX_SIZE
-    #define PAR_CFG_STRING_BARRAY_MAX_SIZE  ( 254U )
-#endif
-
-/**
  *   Parameter status
  */
 enum
@@ -319,14 +307,11 @@ bool         par_is_changed     (const par_num_t par_num);
     default:   dest = par_get_f32(par_num)     	    \
 )
 
-// String and byte array value API (module must be first initialized before using those func)
-// NOTE: Generic par_set()/par_get()/par_get_default() refuse these types with ePAR_ERROR_TYPE
+// String and byte array value API
 par_status_t    par_set_string      (const par_num_t par_num, const char * const p_str);
 par_status_t    par_set_barray      (const par_num_t par_num, const uint8_t * const p_val, const size_t size);
-const char *    par_get_string      (const par_num_t par_num);
-const uint8_t * par_get_barray      (const par_num_t par_num, size_t * const p_size);
-par_status_t    par_get_string_copy (const par_num_t par_num, char * const p_buf, const size_t size);
-par_status_t    par_get_barray_copy (const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size);
+par_status_t    par_get_string      (const par_num_t par_num, char * const p_buf, const size_t size);
+par_status_t    par_get_barray      (const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size);
 
 // Parameter configurations API (usage without module init pre-step)
 const par_cfg_t *   par_get_config      (const par_num_t par_num);

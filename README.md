@@ -108,10 +108,8 @@ Generic *par_set*, *par_get* and *par_get_default* refuse string and byte array 
 | --- | ----------- | ----- |
 | **par_set_string** 			| Set string parameter value (copy, under mutex)		| par_status_t par_set_string(const par_num_t par_num, const char * const p_str) |
 | **par_set_barray** 			| Set byte array parameter value (copy, under mutex)	| par_status_t par_set_barray(const par_num_t par_num, const uint8_t * const p_val, const size_t size) |
-| **par_get_string** 			| Pointer to live string value, no mutex				| const char * par_get_string(const par_num_t par_num) |
-| **par_get_barray** 			| Pointer to live byte array data and its size, no mutex	| const uint8_t * par_get_barray(const par_num_t par_num, size_t * const p_size) |
-| **par_get_string_copy** 		| Copy of string value, under mutex						| par_status_t par_get_string_copy(const par_num_t par_num, char * const p_buf, const size_t size) |
-| **par_get_barray_copy** 		| Copy of byte array value, under mutex					| par_status_t par_get_barray_copy(const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size) |
+| **par_get_string** 			| Copy of string value, under mutex						| par_status_t par_get_string(const par_num_t par_num, char * const p_buf, const size_t size) |
+| **par_get_barray** 			| Copy of byte array value, under mutex					| par_status_t par_get_barray(const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size) |
 
  ## **Parameter configurations API**
 | API Functions | Description | Prototype |
@@ -242,7 +240,7 @@ static const par_cfg_t g_par_table[ePAR_NUM_OF] =
 | --- | --- |
 | **PAR_CFG_NVM_EN** 			| Enable/Disable usage of NVM for persistant parameters. |
 | **PAR_CFG_NVM_REGION** 		| Select NVM region for Device Parameter storage space. | 
-| **PAR_CFG_STRING_BARRAY_MAX_SIZE** | Maximum capacity of a string or byte array parameter, 254 at most (default 254). | 
+| **PAR_CFG_STRING_BARRAY_MAX_SIZE** | Maximum capacity of a string or byte array parameter, 254 at most (254 in the template). Required in par_cfg.h. | 
 | **PAR_CFG_DEBUG_EN** 			| Enable/Disable debugging mode. | 
 | **PAR_CFG_ASSERT_EN** 		| Enable/Disable asserts. Shall be disabled in release build!  | 
 | **PAR_DBG_PRINT** 			| Definition of debug print. | 
@@ -299,26 +297,20 @@ PAR_SET( ePAR_BAT_VOLTAGE, (float32_t) 1.1234f );
 ```
 
 ### String and byte array parameters
-A string or byte array value is copied into the parameter under the mutex. A value with a length outside [min, max], or a string with a control character (0x01-0x1F, 0x7F), is refused with *ePAR_ERROR_VALUE* and the old value stays. There are no *_fast* setters for these types.
+A string or byte array value is copied into the parameter under the mutex. A value with a length outside [min, max], or a string with a control character (0x01-0x1F, 0x7F), is refused with *ePAR_ERROR_VALUE* and the old value stays. There are no *_fast* setters for these types, and the getters always copy: there is no pointer to the live value, so a value can never be read half written.
 
 ```C
 // Set
 (void) par_set_string( ePAR_DEVICE_NAME, "Boiler room" );
 (void) par_set_barray( ePAR_KEY, (const uint8_t[]){ 0x12, 0x34 }, 2U );
 
-// Get in the task that sets the parameter: pointer to the live value
-const char * p_name = par_get_string( ePAR_DEVICE_NAME );
-
-size_t          key_size = 0U;
-const uint8_t * p_key    = par_get_barray( ePAR_KEY, &key_size );
-
-// Get from another task: copy under the mutex
+// Get: copy under the mutex, safe while another task sets the parameter
 char name[33] = { 0 };
-(void) par_get_string_copy( ePAR_DEVICE_NAME, name, sizeof( name ));
+(void) par_get_string( ePAR_DEVICE_NAME, name, sizeof( name ));
 
 uint8_t key[16] = { 0 };
 size_t  key_len = sizeof( key );    // In: buffer size, out: data bytes
-(void) par_get_barray_copy( ePAR_KEY, key, &key_len );
+(void) par_get_barray( ePAR_KEY, key, &key_len );
 ```
 
 On change callbacks and validations of these parameters get pointers: *.str* to the text, *.barray* to the length byte followed by the data (len|data). They are valid only during the call.

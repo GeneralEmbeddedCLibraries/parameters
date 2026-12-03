@@ -91,7 +91,7 @@ static _Atomic float32_t *  gpf32_par_value = NULL;
  *          PAR_BUF_SIZE). The buffers are not atomic: they are written
  *          and copied only under the parameter mutex.
  */
-static uint8_t *            gpu8_par_buf = NULL;
+static uint8_t * gpu8_par_buf = NULL;
 
 /**
  *  Scratch buffer of a string or byte array set
@@ -100,7 +100,7 @@ static uint8_t *            gpu8_par_buf = NULL;
  *          (len|data) for the validation, then the old value for the on
  *          change callback.
  */
-static uint8_t              gu8_par_scratch[ PAR_CFG_STRING_BARRAY_MAX_SIZE + 1U ] = { 0 };
+static uint8_t gu8_par_scratch[ PAR_CFG_STRING_BARRAY_MAX_SIZE + 1U ] = { 0 };
 
 /**
  *  Address offset by parameter enumeration
@@ -1440,7 +1440,7 @@ par_status_t par_get(const par_num_t par_num, void * const p_val)
             *(float32_t*) p_val = par_get_f32(par_num);
             break;
 
-        // Variable size value: use par_get_string() / par_get_barray() or their copy variants
+        // Variable size value: use par_get_string() / par_get_barray()
         case ePAR_TYPE_STR:
         case ePAR_TYPE_BARRAY:
             return ePAR_ERROR_TYPE;
@@ -1918,71 +1918,10 @@ par_status_t par_set_barray(const par_num_t par_num, const uint8_t * const p_val
 /**
 *        Get string parameter value
 *
-* @note     Returns a pointer to the live value, without the mutex. A set
-*           from another task can change the text while it is read: use it
-*           in the task that sets the parameter, otherwise use
-*           par_get_string_copy().
-*
-* @param[in]    par_num - Parameter number (enumeration)
-* @return       Pointer to '\0' terminated text, NULL on error
-*/
-////////////////////////////////////////////////////////////////////////////////
-const char * par_get_string(const par_num_t par_num)
-{
-    // Check initialization
-    PAR_ASSERT( true == par_is_init());
-    if ( true != par_is_init()) return NULL;
-
-    // Check for invalid type
-    PAR_ASSERT( ePAR_TYPE_STR == par_get_type(par_num));
-    if ( ePAR_TYPE_STR != par_get_type(par_num)) return NULL;
-
-    return (const char*) PAR_GET_BUF_PRIV( par_num );
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/**
-*        Get byte array parameter value
-*
-* @note     Returns a pointer to the live data, without the mutex. A set
-*           from another task can change data and size while they are read:
-*           use it in the task that sets the parameter, otherwise use
-*           par_get_barray_copy().
-*
-* @param[in]    par_num - Parameter number (enumeration)
-* @param[out]   p_size  - Number of data bytes, 0 on error
-* @return       Pointer to data, NULL on error
-*/
-////////////////////////////////////////////////////////////////////////////////
-const uint8_t * par_get_barray(const par_num_t par_num, size_t * const p_size)
-{
-    // Check input
-    PAR_ASSERT( NULL != p_size );
-    if ( NULL == p_size ) return NULL;
-
-    *p_size = 0U;
-
-    // Check initialization
-    PAR_ASSERT( true == par_is_init());
-    if ( true != par_is_init()) return NULL;
-
-    // Check for invalid type
-    PAR_ASSERT( ePAR_TYPE_BARRAY == par_get_type(par_num));
-    if ( ePAR_TYPE_BARRAY != par_get_type(par_num)) return NULL;
-
-    // Buffer is len|data
-    const uint8_t * const p_live = PAR_GET_BUF_PRIV( par_num );
-    *p_size = p_live[0];
-
-    return &p_live[1];
-}
-
-////////////////////////////////////////////////////////////////////////////////
-/**
-*        Get copy of string parameter value
-*
-* @note     Copies under the parameter mutex, safe while another task sets
-*           the parameter. Not for interrupts.
+* @note     Copies the value under the parameter mutex, safe while another
+*           task sets the parameter. Not for interrupts, and not from an on
+*           change callback or validation of a parameter (they get the value
+*           as a pointer).
 *
 * @param[in]    par_num - Parameter number (enumeration)
 * @param[out]   p_buf   - Buffer for the text and its '\0'
@@ -1990,7 +1929,7 @@ const uint8_t * par_get_barray(const par_num_t par_num, size_t * const p_size)
 * @return       status  - Status of operation, ePAR_ERROR when the buffer is too small
 */
 ////////////////////////////////////////////////////////////////////////////////
-par_status_t par_get_string_copy(const par_num_t par_num, char * const p_buf, const size_t size)
+par_status_t par_get_string(const par_num_t par_num, char * const p_buf, const size_t size)
 {
     par_status_t status = ePAR_OK;
 
@@ -2034,10 +1973,12 @@ par_status_t par_get_string_copy(const par_num_t par_num, char * const p_buf, co
 
 ////////////////////////////////////////////////////////////////////////////////
 /**
-*        Get copy of byte array parameter value
+*        Get byte array parameter value
 *
-* @note     Copies under the parameter mutex, safe while another task sets
-*           the parameter. Not for interrupts.
+* @note     Copies the value under the parameter mutex, safe while another
+*           task sets the parameter. Not for interrupts, and not from an on
+*           change callback or validation of a parameter (they get the value
+*           as a pointer).
 *
 * @param[in]    par_num - Parameter number (enumeration)
 * @param[out]   p_buf   - Buffer for the data
@@ -2046,7 +1987,7 @@ par_status_t par_get_string_copy(const par_num_t par_num, char * const p_buf, co
 * @return       status  - Status of operation, ePAR_ERROR when the buffer is too small
 */
 ////////////////////////////////////////////////////////////////////////////////
-par_status_t par_get_barray_copy(const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size)
+par_status_t par_get_barray(const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size)
 {
     par_status_t status = ePAR_OK;
 

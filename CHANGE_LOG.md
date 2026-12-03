@@ -8,11 +8,10 @@ and this project/module adheres to [Semantic Versioning](https://semver.org/spec
 ## Unreleased
 
 ### Added
- - String (*ePAR_TYPE_STR*) and byte array (*ePAR_TYPE_BARRAY*) parameter types. In the table *.max.u32* is the capacity (up to *PAR_CFG_STRING_BARRAY_MAX_SIZE*, default and maximum 254), *.min.u32* the minimum length, *.def.str* / *.def.barray* the default; *PAR_BARRAY()* builds a byte array default (length byte, then data).
+ - String (*ePAR_TYPE_STR*) and byte array (*ePAR_TYPE_BARRAY*) parameter types. In the table *.max.u32* is the capacity (up to *PAR_CFG_STRING_BARRAY_MAX_SIZE*, a new setting required in par_cfg.h, at most 254), *.min.u32* the minimum length, *.def.str* / *.def.barray* the default; *PAR_BARRAY()* builds a byte array default (length byte, then data).
  - API for these types:
     + par_set_string, par_set_barray: copy under the mutex, refuse a length outside [min, max] and control characters in a string
-    + par_get_string, par_get_barray: pointer to the live value, without the mutex
-    + par_get_string_copy, par_get_barray_copy: copy under the mutex
+    + par_get_string, par_get_barray: copy under the mutex (no pointer to the live value, so a value is never read half written)
  - On change callback and validation of these types get pointers (*.str*, *.barray* as len|data)
  - *par_nvm_init()* checks that all persistent parameters fit the NVM region
 

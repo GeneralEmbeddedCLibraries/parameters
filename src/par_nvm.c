@@ -613,13 +613,13 @@
         {
             // Text and '\0'
             case ePAR_TYPE_STR:
-                (void) par_get_string_copy( par_num, (char*) p_data, size );
+                (void) par_get_string( par_num, (char*) p_data, size );
                 break;
 
             // Length byte and data
             case ePAR_TYPE_BARRAY:
                 arr_size = (size_t)( size - 1U );
-                if ( ePAR_OK == par_get_barray_copy( par_num, &p_data[1], &arr_size ))
+                if ( ePAR_OK == par_get_barray( par_num, &p_data[1], &arr_size ))
                 {
                     p_data[0] = (uint8_t) arr_size;
                 }
