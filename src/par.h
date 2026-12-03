@@ -43,6 +43,18 @@
 #define PAR_VER_DEVELOP     ( 1 )
 
 /**
+ *  Maximum capacity of a string or byte array parameter
+ *
+ *  Unit: characters (string, without '\0') or data bytes (byte array)
+ *
+ * @note    Set it in par_cfg.h. This default is for a par_cfg.h that was
+ *          written before string and byte array parameters existed.
+ */
+#ifndef PAR_CFG_STRING_BARRAY_MAX_SIZE
+    #define PAR_CFG_STRING_BARRAY_MAX_SIZE  ( 254U )
+#endif
+
+/**
  *   Parameter status
  */
 enum
@@ -80,6 +92,8 @@ enum
     ePAR_TYPE_I16,      /**<Signed 16-bit value */
     ePAR_TYPE_I32,      /**<Signed 32-bit value */
     ePAR_TYPE_F32,      /**<32-bit floating value */
+    ePAR_TYPE_STR,      /**<String, '\0' terminated, up to max characters */
+    ePAR_TYPE_BARRAY,   /**<Byte array of variable length, up to max bytes */
     ePAR_TYPE_NUM_OF
 };
 typedef uint8_t par_type_list_t;
@@ -101,17 +115,41 @@ typedef float float32_t;
 
 /**
  *     Supported data types
+ *
+ * @note    String and byte array values are pointers:
+ *
+ *          - str:    '\0' terminated text
+ *          - barray: length byte followed by the data bytes (len|data),
+ *                    see PAR_BARRAY()
+ *
+ *          The union stays 4 bytes on a 32-bit target.
  */
 typedef union
 {
-    uint8_t   u8;   /**<Unsigned 8-bit value */
-    uint16_t  u16;  /**<Unsigned 16-bit value */
-    uint32_t  u32;  /**<Unsigned 32-bit value */
-    int8_t    i8;   /**<Signed 8-bit value */
-    int16_t   i16;  /**<Signed 16-bit value */
-    int32_t   i32;  /**<Signed 32-bit value */
-    float32_t f32;  /**<32-bit floating value */
+    uint8_t         u8;     /**<Unsigned 8-bit value */
+    uint16_t        u16;    /**<Unsigned 16-bit value */
+    uint32_t        u32;    /**<Unsigned 32-bit value */
+    int8_t          i8;     /**<Signed 8-bit value */
+    int16_t         i16;    /**<Signed 16-bit value */
+    int32_t         i32;    /**<Signed 32-bit value */
+    float32_t       f32;    /**<32-bit floating value */
+    const char *    str;    /**<String value */
+    const uint8_t * barray; /**<Byte array value (len|data) */
 } par_type_t;
+
+/**
+ *  Byte array default value for the parameter table
+ *
+ *  Builds the len|data bytes of a byte array: the first byte is the number
+ *  of data bytes. Use it for the ".def.barray" of a byte array parameter.
+ *
+ * @code
+ *          .def.barray = PAR_BARRAY( 0x01, 0x02, 0x03 ),  // { 3, 0x01, 0x02, 0x03 }
+ *          .def.barray = PAR_BARRAY_EMPTY,                // { 0 }
+ * @endcode
+ */
+#define PAR_BARRAY(...)     ((const uint8_t[]){ (uint8_t) sizeof((const uint8_t[]){ __VA_ARGS__ }), __VA_ARGS__ })
+#define PAR_BARRAY_EMPTY    ((const uint8_t[]){ 0U })
 
 /**
  *  Parameter value range
@@ -127,6 +165,14 @@ typedef struct
  *
  * @note    Single parameter object has size of 28 bytes on
  *             arm-gcc compiler.
+ *
+ * @note    String (ePAR_TYPE_STR) and byte array (ePAR_TYPE_BARRAY):
+ *
+ *          - max.u32:  capacity, the maximum number of characters
+ *                      (without '\0') or data bytes, from 1 up to
+ *                      PAR_CFG_STRING_BARRAY_MAX_SIZE
+ *          - min.u32:  minimum number of characters or data bytes
+ *          - def:      .def.str (text) or .def.barray (PAR_BARRAY())
  */
 typedef struct
 {

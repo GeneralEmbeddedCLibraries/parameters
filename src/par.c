@@ -35,6 +35,25 @@
 // Definitions
 ////////////////////////////////////////////////////////////////////////////////
 
+/**
+ *  Parameter value union must stay 4 bytes (table row size, NVM and
+ *  callback interface). String and byte array values are pointers.
+ */
+_Static_assert( 4U == sizeof( par_type_t ), "Parameter value union must be 4 bytes!" );
+
+/**
+ *  String and byte array capacity must allow at least one character/byte
+ */
+_Static_assert( PAR_CFG_STRING_BARRAY_MAX_SIZE >= 1U, "PAR_CFG_STRING_BARRAY_MAX_SIZE must be at least 1!" );
+
+/**
+ *  RAM buffer size of a string or byte array parameter
+ *
+ *  Capacity + 1: string text with its '\0', or byte array length byte
+ *  followed by the data bytes (len|data).
+ */
+#define PAR_BUF_SIZE(p_cfg)             ((p_cfg)->max.u32 + 1U )
+
 ////////////////////////////////////////////////////////////////////////////////
 // Variables
 ////////////////////////////////////////////////////////////////////////////////
@@ -66,7 +85,20 @@ static _Atomic int32_t  *   gpi32_par_value = NULL;
 static _Atomic float32_t *  gpf32_par_value = NULL;
 
 /**
+ *  Parameter live values of string and byte array type in RAM
+ *
+ *  @note   Each parameter has a buffer of capacity + 1 bytes (see
+ *          PAR_BUF_SIZE). The buffers are not atomic: they are written
+ *          and copied only under the parameter mutex.
+ */
+static uint8_t *            gpu8_par_buf = NULL;
+
+/**
  *  Address offset by parameter enumeration
+ *
+ *  @note   Index into the value array of the parameter type. For string
+ *          and byte array parameters it is the byte offset of the
+ *          parameter buffer in "gpu8_par_buf".
  */
 static uint32_t gu32_par_offset[ ePAR_NUM_OF ] = { 0 };
 
@@ -90,6 +122,11 @@ static uint32_t gu32_par_offset[ ePAR_NUM_OF ] = { 0 };
 #define PAR_SET_I32_PRIV(par_num, val)  atomic_store_explicit( &gpi32_par_value[gu32_par_offset[par_num]], val, memory_order_relaxed )
 
 #define PAR_SET_F32_PRIV(par_num, val)  atomic_store_explicit( &gpf32_par_value[gu32_par_offset[par_num]], val, memory_order_relaxed )
+
+/**
+ *  Private access to the buffer of a string or byte array parameter
+ */
+#define PAR_GET_BUF_PRIV(par_num)       ( &gpu8_par_buf[gu32_par_offset[par_num]] )
 
 #if ( PAR_CFG_DEBUG_EN )
 
@@ -120,6 +157,8 @@ static uint32_t gu32_par_offset[ ePAR_NUM_OF ] = { 0 };
 ////////////////////////////////////////////////////////////////////////////////
 static void         par_allocate_ram_space          (void);
 static par_status_t par_check_table_validy          (const par_cfg_t * const p_par_cfg);
+static bool         par_is_str_barray_cfg_valid     (const par_cfg_t * const p_par_cfg);
+static bool         par_is_text_valid               (const char * const p_str, const uint32_t len);
 static void         par_raise_on_change_callback    (const par_num_t par_num, const par_type_t new_val, const par_type_t old_val);
 static bool         par_validate_value              (const par_num_t par_num, const par_type_t val);
 
@@ -183,8 +222,20 @@ static void par_allocate_ram_space(void)
         }
     }
 
+    // String and byte array buffers after the 8-bit types (byte access only)
+    uint32_t group_buf_size = 0;
+    for ( par_num_t par_it = 0; par_it < ePAR_NUM_OF; par_it++ )
+    {
+        if (    ( ePAR_TYPE_STR == par_get_type(par_it))
+           ||   ( ePAR_TYPE_BARRAY == par_get_type(par_it)))
+        {
+            gu32_par_offset[par_it] = group_buf_size;
+            group_buf_size += PAR_BUF_SIZE( par_get_config(par_it));
+        }
+    }
+
     // Calculate full RAM size and allocate memory in single shot
-    total_size = group32_size + group16_size + group8_size;
+    total_size = group32_size + group16_size + group8_size + group_buf_size;
     mem = malloc(total_size);
 
     // 32-bit vars share the first part of the memory
@@ -199,6 +250,12 @@ static void par_allocate_ram_space(void)
     // 8-bit vars share the last part of the memory
     gpu8_par_value = mem + group32_size + group16_size;
     gpi8_par_value = mem + group32_size + group16_size;
+
+    // String and byte array buffers share the end of the memory
+    // NOTE: Cleared to empty values (string "", byte array length 0), as
+    //       setting the default compares it with the current content
+    gpu8_par_buf = mem + group32_size + group16_size + group8_size;
+    memset( gpu8_par_buf, 0, group_buf_size );
 
     PAR_DBG_PRINT( "Total RAM consumption for parameters value: %d bytes", total_size );
 }
@@ -249,6 +306,19 @@ static par_status_t par_check_table_validy(const par_cfg_t * const p_par_cfg)
         PAR_ASSERT(( ePAR_TYPE_I32 == p_par_cfg[i].type )    ? ((( p_par_cfg[i].min.i32 < p_par_cfg[i].max.i32 ) && ( p_par_cfg[i].def.i32 <= p_par_cfg[i].max.i32 )) && (  p_par_cfg[i].min.i32 <= p_par_cfg[i].def.i32 )) : ( 1 ));
         PAR_ASSERT(( ePAR_TYPE_F32 == p_par_cfg[i].type )    ? ((( p_par_cfg[i].min.f32 < p_par_cfg[i].max.f32 ) && ( p_par_cfg[i].def.f32 <= p_par_cfg[i].max.f32 )) && (  p_par_cfg[i].min.f32 <= p_par_cfg[i].def.f32 )) : ( 1 ));
 
+        // String and byte array: capacity, minimum length and default value
+        if (    ( ePAR_TYPE_STR == p_par_cfg[i].type )
+            ||  ( ePAR_TYPE_BARRAY == p_par_cfg[i].type ))
+        {
+            if ( false == par_is_str_barray_cfg_valid( &p_par_cfg[i] ))
+            {
+                status = ePAR_ERROR_INIT;
+                PAR_DBG_PRINT( "ERR, Parameter %d string/byte array definition invalid!", i );
+                PAR_ASSERT( 0 );
+                break;
+            }
+        }
+
         // Parameter shall have a description and the name
         if (( NULL == p_par_cfg[i].name ) || ( NULL == p_par_cfg[i].desc ))
         {
@@ -272,6 +342,105 @@ static par_status_t par_check_table_validy(const par_cfg_t * const p_par_cfg)
     }
 
     return status;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Check definition of a string or byte array parameter
+*
+*   1. Capacity (max) from 1 to PAR_CFG_STRING_BARRAY_MAX_SIZE
+*   2. Minimum length (min) not above capacity
+*   3. Default value defined, its length within [min, max]
+*   4. Default string without control characters
+*
+* @param[in]    p_par_cfg - Pointer to parameter configuration
+* @return       True if definition is valid
+*/
+////////////////////////////////////////////////////////////////////////////////
+static bool par_is_str_barray_cfg_valid(const par_cfg_t * const p_par_cfg)
+{
+    bool     valid   = true;
+    uint32_t def_len = 0U;
+
+    // Capacity and minimum length
+    if (    ( p_par_cfg->max.u32 < 1U )
+        ||  ( p_par_cfg->max.u32 > PAR_CFG_STRING_BARRAY_MAX_SIZE )
+        ||  ( p_par_cfg->min.u32 > p_par_cfg->max.u32 ))
+    {
+        valid = false;
+    }
+
+    // String default: text within [min, max] characters
+    else if ( ePAR_TYPE_STR == p_par_cfg->type )
+    {
+        if ( NULL == p_par_cfg->def.str )
+        {
+            valid = false;
+        }
+        else
+        {
+            // NOTE: Limited search, one character over capacity is enough to detect too long default
+            def_len = strnlen( p_par_cfg->def.str, p_par_cfg->max.u32 + 1U );
+
+            if (    ( def_len < p_par_cfg->min.u32 )
+                ||  ( def_len > p_par_cfg->max.u32 )
+                ||  ( false == par_is_text_valid( p_par_cfg->def.str, def_len )))
+            {
+                valid = false;
+            }
+        }
+    }
+
+    // Byte array default: length byte within [min, max]
+    else
+    {
+        if ( NULL == p_par_cfg->def.barray )
+        {
+            valid = false;
+        }
+        else
+        {
+            def_len = p_par_cfg->def.barray[0];
+
+            if (    ( def_len < p_par_cfg->min.u32 )
+                ||  ( def_len > p_par_cfg->max.u32 ))
+            {
+                valid = false;
+            }
+        }
+    }
+
+    return valid;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Check that text has no control characters
+*
+* @note     Control characters (0x01-0x1F, 0x7F) would break the line based
+*           CLI and the PC tool. Bytes 0x80-0xFF are allowed: they are the
+*           font codes of the national characters.
+*
+* @param[in]    p_str   - Pointer to text
+* @param[in]    len     - Number of characters to check
+* @return       True if text is valid
+*/
+////////////////////////////////////////////////////////////////////////////////
+static bool par_is_text_valid(const char * const p_str, const uint32_t len)
+{
+    bool valid = true;
+
+    for ( uint32_t i = 0U; ( i < len ) && ( true == valid ); i++ )
+    {
+        const uint8_t ch = (uint8_t) p_str[i];
+
+        if (( ch < 0x20U ) || ( 0x7FU == ch ))
+        {
+            valid = false;
+        }
+    }
+
+    return valid;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -247,6 +247,16 @@ enum
 typedef uint8_t par_ch_ref_sel_t;
 
 /**
+ * 	Maximum capacity of a string or byte array parameter
+ *
+ * 	Unit: characters (string, without '\0') or data bytes (byte array)
+ *
+ * 	@note 	Each such parameter takes capacity + 1 bytes of RAM and of NVM.
+ * 			Limited to 254 by the 1-byte size field of the NVM object.
+ */
+#define PAR_CFG_STRING_BARRAY_MAX_SIZE			( 254U )
+
+/**
  * 	Enable/Disable storing persistent parameters to NVM
  */
 #define PAR_CFG_NVM_EN							( 1 )
