@@ -84,9 +84,10 @@
     /**
      *     Parameter signature and size in bytes
      *
-     *     @note    Changed in V4.0.0 (0xFF00AA55 before): data size of the
-     *              objects follows the parameter type. A region written by
-     *              V3.x fails the signature check and is rewritten.
+     *     @note    Was 0xFF00AA55 with fixed 4 data bytes per object. Changed
+     *              when the data size started to follow the parameter type:
+     *              a region in the old layout fails the signature check and
+     *              is rewritten.
      */
     #define PAR_NVM_SIGN                            ( 0xFF01AA55 )
     #define PAR_NVM_SIGN_SIZE                       ( 4U )

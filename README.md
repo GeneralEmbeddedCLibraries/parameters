@@ -101,6 +101,18 @@ root/middleware/parameters/parameters/"module_space"
 | **par_is_changed** 			| Is parameter value changed from default			| bool par_is_changed(const par_num_t par_num) |
 | **PAR_GET** 					| Get generic parameters value 						| #define PAR_GET(par_num, dest) |
 
+ ## **String and byte array value API**
+Generic *par_set*, *par_get* and *par_get_default* refuse string and byte array parameters with *ePAR_ERROR_TYPE*.
+
+| API Functions | Description | Prototype |
+| --- | ----------- | ----- |
+| **par_set_string** 			| Set string parameter value (copy, under mutex)		| par_status_t par_set_string(const par_num_t par_num, const char * const p_str) |
+| **par_set_barray** 			| Set byte array parameter value (copy, under mutex)	| par_status_t par_set_barray(const par_num_t par_num, const uint8_t * const p_val, const size_t size) |
+| **par_get_string** 			| Pointer to live string value, no mutex				| const char * par_get_string(const par_num_t par_num) |
+| **par_get_barray** 			| Pointer to live byte array data and its size, no mutex	| const uint8_t * par_get_barray(const par_num_t par_num, size_t * const p_size) |
+| **par_get_string_copy** 		| Copy of string value, under mutex						| par_status_t par_get_string_copy(const par_num_t par_num, char * const p_buf, const size_t size) |
+| **par_get_barray_copy** 		| Copy of byte array value, under mutex					| par_status_t par_get_barray_copy(const par_num_t par_num, uint8_t * const p_buf, size_t * const p_size) |
+
  ## **Parameter configurations API**
 | API Functions | Description | Prototype |
 | --- | ----------- | ----- |
@@ -184,7 +196,10 @@ typedef enum
  *		iv)     Max:            Parameter maximum value. Max value must be more than min value.
  *		v)      Def:            Parameter default value. Default value must lie between interval: [min, max]
  *		vi)     Unit:           In case parameter shows physical value. Max. length of 32 chars.
- *		vii)    Data type:      Parameter data type. Supported types: uint8_t, int8_t, uint16_t, int16_t, uint32_t, int32_t and float32_t
+ *		vii)    Data type:      Parameter data type. Supported types: uint8_t, int8_t, uint16_t, int16_t, uint32_t, int32_t, float32_t,
+ *		                        string (ePAR_TYPE_STR) and byte array (ePAR_TYPE_BARRAY). For a string or byte array, .max.u32 is
+ *		                        the capacity (characters without '\0' or data bytes, up to PAR_CFG_STRING_BARRAY_MAX_SIZE),
+ *		                        .min.u32 the minimum length, .def.str or .def.barray the default (see PAR_BARRAY()).
  *		viii)   Access:         Access type visible from external device such as PC. Either ReadWrite or ReadOnly.
  *		ix)     Persistence:    Tells if parameter value is being written into NVM.
  *
@@ -210,6 +225,10 @@ static const par_cfg_t g_par_table[ePAR_NUM_OF] =
 
 	[ePAR_TEST_F32] = {	.id = 6,  .name = "Test_f32",  .min.f32 = -10,  .max.f32 = 100, .def.f32 = -1.123, .unit = "n/a", .type = ePAR_TYPE_F32, .access = ePAR_ACCESS_RW, .persistant = true, .desc = "Test parameter F32" },
 
+	// String of 1 to 32 characters, byte array of 0 to 16 bytes with a default of 3 bytes
+	[ePAR_TEST_STR] = {	.id = 7,  .name = "Test_str",  .min.u32 = 1,    .max.u32 = 32,  .def.str = "Name",              .unit = "", .type = ePAR_TYPE_STR,    .access = ePAR_ACCESS_RW, .persistant = true, .desc = "Test parameter string" },
+	[ePAR_TEST_ARR] = {	.id = 8,  .name = "Test_arr",  .min.u32 = 0,    .max.u32 = 16,  .def.barray = PAR_BARRAY( 1, 2, 3 ), .unit = "", .type = ePAR_TYPE_BARRAY, .access = ePAR_ACCESS_RW, .persistant = true, .desc = "Test parameter byte array" },
+
 	// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 
@@ -223,6 +242,7 @@ static const par_cfg_t g_par_table[ePAR_NUM_OF] =
 | --- | --- |
 | **PAR_CFG_NVM_EN** 			| Enable/Disable usage of NVM for persistant parameters. |
 | **PAR_CFG_NVM_REGION** 		| Select NVM region for Device Parameter storage space. | 
+| **PAR_CFG_STRING_BARRAY_MAX_SIZE** | Maximum capacity of a string or byte array parameter, 254 at most (default 254). | 
 | **PAR_CFG_DEBUG_EN** 			| Enable/Disable debugging mode. | 
 | **PAR_CFG_ASSERT_EN** 		| Enable/Disable asserts. Shall be disabled in release build!  | 
 | **PAR_DBG_PRINT** 			| Definition of debug print. | 
@@ -277,6 +297,31 @@ par_set( ePAR_BAT_VOLTAGE, (float32_t*) &(float32_t){ 1.1234f} );
 // NOTE: When putting direct numbers using "PAR_SET" always cast to appropriate data type! 
 PAR_SET( ePAR_BAT_VOLTAGE, (float32_t) 1.1234f );	
 ```
+
+### String and byte array parameters
+A string or byte array value is copied into the parameter under the mutex. A value with a length outside [min, max], or a string with a control character (0x01-0x1F, 0x7F), is refused with *ePAR_ERROR_VALUE* and the old value stays. There are no *_fast* setters for these types.
+
+```C
+// Set
+(void) par_set_string( ePAR_DEVICE_NAME, "Boiler room" );
+(void) par_set_barray( ePAR_KEY, (const uint8_t[]){ 0x12, 0x34 }, 2U );
+
+// Get in the task that sets the parameter: pointer to the live value
+const char * p_name = par_get_string( ePAR_DEVICE_NAME );
+
+size_t          key_size = 0U;
+const uint8_t * p_key    = par_get_barray( ePAR_KEY, &key_size );
+
+// Get from another task: copy under the mutex
+char name[33] = { 0 };
+(void) par_get_string_copy( ePAR_DEVICE_NAME, name, sizeof( name ));
+
+uint8_t key[16] = { 0 };
+size_t  key_len = sizeof( key );    // In: buffer size, out: data bytes
+(void) par_get_barray_copy( ePAR_KEY, key, &key_len );
+```
+
+On change callbacks and validations of these parameters get pointers: *.str* to the text, *.barray* to the length byte followed by the data (len|data). They are valid only during the call.
 
 ### Normal and fast parameter setting API
 When choosing an API for setting parameter values, you must decide between the safe (normal) API and the fast API (with suffix *_fast*). The choice depends on whether your priority is data integrity and system observability or raw execution speed.

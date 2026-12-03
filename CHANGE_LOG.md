@@ -7,7 +7,22 @@ and this project/module adheres to [Semantic Versioning](https://semver.org/spec
 ---
 ## Unreleased
 
+### Added
+ - String (*ePAR_TYPE_STR*) and byte array (*ePAR_TYPE_BARRAY*) parameter types. In the table *.max.u32* is the capacity (up to *PAR_CFG_STRING_BARRAY_MAX_SIZE*, default and maximum 254), *.min.u32* the minimum length, *.def.str* / *.def.barray* the default; *PAR_BARRAY()* builds a byte array default (length byte, then data).
+ - API for these types:
+    + par_set_string, par_set_barray: copy under the mutex, refuse a length outside [min, max] and control characters in a string
+    + par_get_string, par_get_barray: pointer to the live value, without the mutex
+    + par_get_string_copy, par_get_barray_copy: copy under the mutex
+ - On change callback and validation of these types get pointers (*.str*, *.barray* as len|data)
+ - *par_nvm_init()* checks that all persistent parameters fit the NVM region
+
+### Changed
+ - NVM object data size follows the parameter type: 1, 2 or 4 bytes for scalars, capacity + 1 for strings and byte arrays (was 4 bytes for every parameter). New NVM signature: a region in the old layout is rewritten with the defaults at the first start, stored values are lost once.
+ - A stored object whose size does not match the table (type or capacity changed) is not loaded, and the region is rewritten with the loaded values (*ePAR_WAR_NVM_REWRITTEN*)
+ - Generic *par_set*, *par_get* and *par_get_default* return *ePAR_ERROR_TYPE* for string and byte array parameters
+
 ### Fixed
+ - A new persistent parameter appended to an NVM region without stored objects was written at address 8 (inside the header)
  - `par_nvm_load_all()`: the loop that adds persistent parameters missing from NVM read the configuration of the last loaded parameter (`par_num`) instead of the looped one (`i`). A persistent parameter added to the table after the NVM region was written was not added to the LUT, its save wrote to the header address, and the next start-up rewrote all parameters with their defaults.
 
 ---
