@@ -234,7 +234,7 @@
     static uint32_t     par_nvm_get_needed_size     (void);
     static void         par_nvm_get_data            (const par_num_t par_num, uint8_t * const p_data, const uint8_t size);
     static void         par_nvm_set_data            (const par_num_t par_num, uint8_t * const p_data, const uint8_t size);
-    static par_status_t par_nvm_write_obj           (const par_num_t par_num, uint8_t * const p_data);
+    static par_status_t par_nvm_write_obj           (const par_num_t par_num, uint8_t * const p_obj);
     static par_status_t par_nvm_write_str_barray_obj(const par_num_t par_num);
 
     static void     par_nvm_build_new_nvm_lut(void);
@@ -709,16 +709,21 @@
     /**
     *        Write parameter data object to NVM
     *
+    * @note     Header and data go to the NVM in one write: a power loss can
+    *           damage only the object being written (its CRC then fails at
+    *           the next start, see par_nvm_load_all()).
+    *
     * @param[in]    par_num - Parameter number (enumeration)
-    * @param[in]    p_data  - Pointer to zero filled buffer of the object data size
+    * @param[in]    p_obj   - Pointer to zero filled buffer of header and object data size
     * @return       status  - Status of operation
     */
     ////////////////////////////////////////////////////////////////////////////////
-    static par_status_t par_nvm_write_obj(const par_num_t par_num, uint8_t * const p_data)
+    static par_status_t par_nvm_write_obj(const par_num_t par_num, uint8_t * const p_obj)
     {
         par_status_t       status   = ePAR_OK;
         par_nvm_obj_head_t obj_head = { 0 };
         uint32_t           par_addr = 0UL;
+        uint8_t * const    p_data   = &p_obj[ PAR_NVM_OBJ_HEAD_SIZE ];
 
         // Get parameter ID and data size
         obj_head.id   = par_get_config( par_num )->id;
@@ -730,6 +735,9 @@
         // Calculate CRC
         obj_head.crc = par_nvm_calc_obj_crc( &obj_head, p_data );
 
+        // Header in front of the data
+        memcpy( p_obj, &obj_head, PAR_NVM_OBJ_HEAD_SIZE );
+
         // Get address from NVM lut
         // NOTE: Not in the LUT -> nothing is written (no address to write to)
         if ( false == par_nvm_get_nvm_lut_addr( obj_head.id, &par_addr ))
@@ -738,9 +746,8 @@
             PAR_DBG_PRINT( "PAR_NVM: Parameter ID %d not in the NVM LUT, not written!", obj_head.id );
         }
 
-        // Write header and data to NVM
-        else if (   ( eNVM_OK != nvm_write( PAR_CFG_NVM_REGION, par_addr, PAR_NVM_OBJ_HEAD_SIZE, (const uint8_t*) &obj_head ))
-                ||  ( eNVM_OK != nvm_write( PAR_CFG_NVM_REGION, par_addr + PAR_NVM_OBJ_HEAD_SIZE, obj_head.size, p_data )))
+        // Write header and data to NVM in one write
+        else if ( eNVM_OK != nvm_write( PAR_CFG_NVM_REGION, par_addr, PAR_NVM_OBJ_HEAD_SIZE + obj_head.size, p_obj ))
         {
             status = ePAR_ERROR_NVM;
         }
@@ -767,9 +774,9 @@
     ////////////////////////////////////////////////////////////////////////////////
     static __attribute__(( noinline )) par_status_t par_nvm_write_str_barray_obj(const par_num_t par_num)
     {
-        uint8_t data[ PAR_NVM_OBJ_DATA_SIZE_BUF_MAX ] = { 0 };
+        uint8_t obj[ PAR_NVM_OBJ_HEAD_SIZE + PAR_NVM_OBJ_DATA_SIZE_BUF_MAX ] = { 0 };
 
-        return par_nvm_write_obj( par_num, data );
+        return par_nvm_write_obj( par_num, obj );
     }
 
     ////////////////////////////////////////////////////////////////////////////////
@@ -792,6 +799,7 @@
         uint16_t           per_par_nb   = 0;
         uint16_t           new_par_cnt  = 0;
         bool               size_changed = false;
+        bool               obj_repaired = false;
 
         // Loop thru stored NVM object
         // NOTE: Objects follow each other, the next one starts after the data of the previous one
@@ -874,7 +882,33 @@
                 obj_addr += ( PAR_NVM_OBJ_HEAD_SIZE + obj_head.size );
             }
 
-            // CRC corrupted
+            // CRC corrupted, ID and size still fit a stored parameter
+            // NOTE: Only its data is damaged (e.g. power lost while it was written): it
+            //       keeps its default, its object is written again in place and the
+            //       loading goes on with the next object
+            else if (   ( ePAR_OK == par_get_num_by_id( obj_head.id, &par_num ))
+                    &&  ( true == par_get_config(par_num)->persistant )
+                    &&  ( false == par_nvm_is_in_nvm_lut( obj_head.id ))
+                    &&  ( obj_head.size == par_nvm_get_data_size( par_num )))
+            {
+                // Add to NVM lut
+                g_par_nvm_data_obj_addr[per_par_nb].id    = obj_head.id;
+                g_par_nvm_data_obj_addr[per_par_nb].addr  = obj_addr;
+                g_par_nvm_data_obj_addr[per_par_nb].valid = true;
+                per_par_nb++;
+
+                // Default value back to its object
+                (void) par_save( par_num );
+                obj_repaired = true;
+
+                PAR_DBG_PRINT( "PAR_NVM: Object of parameter ID %d corrupted, set to default!", obj_head.id );
+
+                // Next object
+                obj_addr += ( PAR_NVM_OBJ_HEAD_SIZE + obj_head.size );
+            }
+
+            // CRC corrupted, ID or size damaged as well -> the next object cannot be found
+            // NOTE: The region is rewritten: values loaded so far stay, the rest gets its default
             else
             {
                 status = ePAR_ERROR_CRC;
@@ -941,6 +975,13 @@
         else
         {
             // No actions...
+        }
+
+        // Some objects were corrupted and set to default
+        // NOTE: Only without an error, par_nvm_init() compares the error status as a whole
+        if (( ePAR_OK == status ) && ( true == obj_repaired ))
+        {
+            status |= ePAR_WAR_SET_TO_DEF;
         }
 
         return status;
@@ -1307,9 +1348,9 @@
                     // Scalar
                     else
                     {
-                        uint8_t data[ PAR_NVM_OBJ_DATA_SIZE_SCALAR_MAX ] = { 0 };
+                        uint8_t obj[ PAR_NVM_OBJ_HEAD_SIZE + PAR_NVM_OBJ_DATA_SIZE_SCALAR_MAX ] = { 0 };
 
-                        status |= par_nvm_write_obj( par_num, data );
+                        status |= par_nvm_write_obj( par_num, obj );
                     }
 
                     // Sync NVM
