@@ -14,6 +14,7 @@ and this project/module adheres to [Semantic Versioning](https://semver.org/spec
     + par_get_string, par_get_barray: copy under the mutex (no pointer to the live value, so a value is never read half written)
  - On change callback and validation of these types get pointers (*.str*, *.barray* as len|data)
  - *par_nvm_init()* checks that all persistent parameters fit the NVM region
+ - *par_is_value_valid()*: whether a set would accept a numeric value (within [min, max] and accepted by the registered validation), without writing it. For a menu that offers only the accepted values, and to check a value loaded from the NVM after the validation is registered.
 
 ### Changed
  - NVM object data size follows the parameter type: 1, 2 or 4 bytes for scalars, capacity + 1 for strings and byte arrays (was 4 bytes for every parameter). New NVM signature: a region in the old layout is rewritten with the defaults at the first start, stored values are lost once.

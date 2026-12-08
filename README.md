@@ -99,6 +99,7 @@ root/middleware/parameters/parameters/"module_space"
 | **par_get_f32** 				| Get f32 parameter value  							| float32_t par_get_f32(const par_num_t par_num) |
 | **par_get_default** 			| Get default parameter value  						| par_status_t par_get_default(const par_num_t par_num, void * const p_val) |
 | **par_is_changed** 			| Is parameter value changed from default			| bool par_is_changed(const par_num_t par_num) |
+| **par_is_value_valid** 		| Would a set accept the value (range and validation, nothing written) | bool par_is_value_valid(const par_num_t par_num, const par_type_t val) |
 | **PAR_GET** 					| Get generic parameters value 						| #define PAR_GET(par_num, dest) |
 
  ## **String and byte array value API**
@@ -405,6 +406,14 @@ PAR_DEFINE_VALIDATION( par_validate, ePAR_CH1_REF_VAL, validate_par_value);
 		// Further actions here...
 	}
 }
+
+// Ask before offering a value (e.g. in a menu): range and validation, nothing written
+if ( true == par_is_value_valid( ePAR_CH1_REF_VAL, (par_type_t){ .i8 = -10 } ))
+{
+	// Not reached: the validation refuses -10
+}
 ```
+
+The validation is not called for values loaded from the NVM. To reject a stored value that a newer firmware no longer accepts, check it after the registration with *par_is_value_valid()* and set the default (*par_set_to_default()*, *par_save()*).
 
 

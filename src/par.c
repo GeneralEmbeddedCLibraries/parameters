@@ -170,6 +170,7 @@ static bool         par_is_str_barray_cfg_valid     (const par_cfg_t * const p_p
 static bool         par_is_text_valid               (const char * const p_str, const uint32_t len);
 static void         par_raise_on_change_callback    (const par_num_t par_num, const par_type_t new_val, const par_type_t old_val);
 static bool         par_validate_value              (const par_num_t par_num, const par_type_t val);
+static bool         par_is_in_range                 (const par_num_t par_num, const par_type_t val);
 
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -495,6 +496,65 @@ static bool par_validate_value(const par_num_t par_num, const par_type_t val)
 
     // Return true if validation function is not registered for given parameter
     return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Check that a value is within the parameter range [min, max]
+*
+* @note     Numeric types only. A NaN fails both comparisons and is out of
+*           range.
+*
+* @param[in]    par_num     - Parameter number (enumeration)
+* @param[in]    val         - Value to check
+* @return       is_in_range - true if min <= val <= max
+*/
+////////////////////////////////////////////////////////////////////////////////
+static bool par_is_in_range(const par_num_t par_num, const par_type_t val)
+{
+    const par_range_t   range       = par_get_range( par_num );
+    bool                is_in_range = false;
+
+    switch ( par_get_type( par_num ))
+    {
+        case ePAR_TYPE_U8:
+            is_in_range = (( range.min.u8 <= val.u8 ) && ( range.max.u8 >= val.u8 ));
+            break;
+
+        case ePAR_TYPE_I8:
+            is_in_range = (( range.min.i8 <= val.i8 ) && ( range.max.i8 >= val.i8 ));
+            break;
+
+        case ePAR_TYPE_U16:
+            is_in_range = (( range.min.u16 <= val.u16 ) && ( range.max.u16 >= val.u16 ));
+            break;
+
+        case ePAR_TYPE_I16:
+            is_in_range = (( range.min.i16 <= val.i16 ) && ( range.max.i16 >= val.i16 ));
+            break;
+
+        case ePAR_TYPE_U32:
+            is_in_range = (( range.min.u32 <= val.u32 ) && ( range.max.u32 >= val.u32 ));
+            break;
+
+        case ePAR_TYPE_I32:
+            is_in_range = (( range.min.i32 <= val.i32 ) && ( range.max.i32 >= val.i32 ));
+            break;
+
+        case ePAR_TYPE_F32:
+            is_in_range = (( range.min.f32 <= val.f32 ) && ( range.max.f32 >= val.f32 ));
+            break;
+
+        // Variable size value: the length is not known here
+        case ePAR_TYPE_STR:
+        case ePAR_TYPE_BARRAY:
+        case ePAR_TYPE_NUM_OF:
+        default:
+            is_in_range = false;
+            break;
+    }
+
+    return is_in_range;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1674,6 +1734,54 @@ bool par_is_changed(const par_num_t par_num)
     }
 
     return false;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/**
+*        Check if a value would be accepted by the parameter
+*
+*    The same checks as a set, without the set: the value must be within
+*    [min, max] and the registered validation must accept it. Nothing is
+*    written and no on change callback is raised.
+*
+* @note     A set limits a value outside [min, max] to the range
+*           (ePAR_WAR_LIMITED); this function returns false for it.
+*
+* @note     The validation function is called with the mutex taken, as at a
+*           set. A validation that also acts on the value (keeps it, marks
+*           it as written) acts on it here too: ask only parameters whose
+*           validation only checks.
+*
+* @note     Numeric types only: string and byte array parameters return false.
+*
+* @pre      Parameters must be initialised before usage!
+*
+* @param[in]    par_num     - Parameter number (enumeration)
+* @param[in]    val         - Value to check, in the member of the parameter type
+* @return       is_valid    - true if a set would store the value unchanged
+*/
+////////////////////////////////////////////////////////////////////////////////
+bool par_is_value_valid(const par_num_t par_num, const par_type_t val)
+{
+    bool is_valid = false;
+
+    PAR_ASSERT( true == par_is_init());
+    PAR_ASSERT( ePAR_NUM_OF > par_num );
+    PAR_ASSERT(( ePAR_TYPE_STR != par_get_type( par_num )) && ( ePAR_TYPE_BARRAY != par_get_type( par_num )));
+
+    if  (   ( true == par_is_init())
+        &&  ( ePAR_NUM_OF > par_num )
+        &&  ( true == par_is_in_range( par_num, val )))
+    {
+        if ( ePAR_OK == par_if_aquire_mutex())
+        {
+            is_valid = par_validate_value( par_num, val );
+
+            (void) par_if_release_mutex();
+        }
+    }
+
+    return is_valid;
 }
 
 ////////////////////////////////////////////////////////////////////////////////

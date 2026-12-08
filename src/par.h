@@ -284,6 +284,7 @@ int32_t      par_get_i32        (const par_num_t par_num);
 float32_t    par_get_f32        (const par_num_t par_num);
 par_status_t par_get_default    (const par_num_t par_num, void * const p_val);
 bool         par_is_changed     (const par_num_t par_num);
+bool         par_is_value_valid (const par_num_t par_num, const par_type_t val);
 
 /**
  *  @brief   Type-generic macro to retrieve a parameter value.
